@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Star Voyager Deluxe</title>
+    <style>
+        :root { --primary: #00f2ff; --secondary: #ffeb3b; --danger: #ff5252; }
+        body { margin: 0; background: #000; color: white; touch-action: none; font-family: 'Segoe UI', sans-serif; display: flex; justify-content: center; align-items: center; height: 100vh; overflow: hidden; }
+        #game-wrapper { position: relative; width: 100%; max-width: 450px; height: 90vh; border: 4px solid #444; border-radius: 30px; overflow: hidden; box-shadow: 0 0 50px rgba(0,242,255,0.3); }
+        canvas { display: block; width: 100%; height: 100%; }
+        
+        .overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: center; background: rgba(0, 5, 20, 0.92); z-index: 20; text-align: center; }
+        h1 { font-size: 3rem; color: var(--primary); text-shadow: 0 0 25px var(--primary); margin-bottom: 10px; font-weight: 800; }
+        p { font-size: 18px; margin-bottom: 20px; color: #aaa; }
+        .high-score-label { color: var(--secondary); font-size: 20px; margin-bottom: 20px; font-weight: bold; }
+        
+        .btn { padding: 18px 50px; font-size: 24px; cursor: pointer; background: linear-gradient(#4caf50, #2e7d32); color: white; border: none; border-radius: 50px; font-weight: bold; margin: 10px; box-shadow: 0 6px #1b5e20; width: 220px; text-transform: uppercase; }
+        .btn-settings { background: linear-gradient(#9e9e9e, #616161); box-shadow: 0 6px #424242; }
+        .btn:active { transform: translateY(4px); box-shadow: 0 2px #1b5e20; }
+
+        .setting-row { display: flex; justify-content: space-between; width: 260px; margin: 20px 0; font-size: 22px; align-items: center; }
+        .switch { position: relative; display: inline-block; width: 60px; height: 32px; }
+        .switch input { opacity: 0; width: 0; height: 0; }
+        .slider { position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0; background-color: #555; transition: .4s; border-radius: 34px; }
+        .slider:before { position: absolute; content: ""; height: 24px; width: 24px; left: 4px; bottom: 4px; background-color: white; transition: .4s; border-radius: 50%; }
+        input:checked + .slider { background-color: var(--primary); }
+        input:checked + .slider:before { transform: translateX(28px); }
+
+        #hud { position: absolute; top: 25px; width: 100%; display: flex; justify-content: space-around; font-size: 22px; font-weight: bold; pointer-events: none; text-shadow: 0 0 15px #000; z-index: 10; }
+    </style>
+</head>
+<body>
+
+<div id="game-wrapper">
+    <canvas id="gameCanvas"></canvas>
+    
+    <div id="hud">
+        <div style="color: var(--secondary)">⭐ <span id="score">0</span></div>
+        <div style="color: #fff">BEST: <span id="hud-high-score">0</span></div>
+        <div style="color: var(--primary)">LVL <span id="level">1</span></div>
+    </div>
+
+    <div id="menu-screen" class="overlay">
+        <h1>STAR VOYAGER</h1>
+        <div class="high-score-label">🏆 High Score: <span id="menu-high-score">0</span></div>
+        <button class="btn" onclick="startGame()">PLAY</button>
+        <button class="btn btn-settings" onclick="toggleSettings(true)">SETTINGS</button>
+    </div>
+
+    <div id="settings-screen" class="overlay" style="display:none">
+        <h1>SETTINGS</h1>
+        <div class="setting-row"><span>Music</span><label class="switch"><input type="checkbox" id="musicToggle" checked><span class="slider"></span></label></div>
+        <div class="setting-row"><span>Sounds</span><label class="switch"><input type="checkbox" id="sfxToggle" checked><span class="slider"></span></label></div>
+        <button class="btn" onclick="toggleSettings(false)">BACK</button>
+    </div>
+
+    <div id="game-over" class="overlay" style="display:none">
+        <h1 style="color:var(--danger)">GAME OVER</h1>
+        <p>You caught <span id="final-score">0</span> stars!</p>
+        <div id="new-best" style="color: var(--secondary); font-weight: bold; display: none; margin-bottom: 10px;">🎉 NEW BEST! 🎉</div>
+        <button class="btn" onclick="startGame()">RETRY</button>
+    </div>
+</div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    canvas.width = 400; canvas.height = 700;
+
+    let score, level, gameRunning, objects, starField, nebulaPulse, gridOffset;
+    let highScore = localStorage.getItem('starVoyagerHigh') || 0;
+    let musicOsc, musicGain;
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+    // Update High Score displays initially
+    document.getElementById('menu-high-score').innerText = highScore;
+    document.getElementById('hud-high-score').innerText = highScore;
+
+    const settings = { sfx: true, music: true };
+
+    function playSFX(freq, type, duration) {
+        if (!settings.sfx) return;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+        gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + duration);
+        osc.connect(gain); gain.connect(audioCtx.destination);
+        osc.start(); osc.stop(audioCtx.currentTime + duration);
+    }
+
+    function startMusic() {
+        if (musicOsc) musicOsc.stop();
+        musicOsc = audioCtx.createOscillator(); musicGain = audioCtx.createGain();
+        musicOsc.type = 'triangle'; musicOsc.frequency.setValueAtTime(110, audioCtx.currentTime); 
+        musicGain.gain.setValueAtTime(settings.music ? 0.04 : 0, audioCtx.currentTime);
+        musicOsc.connect(musicGain); musicGain.connect(audioCtx.destination);
+        musicOsc.start();
+        const notes = [110, 130, 146, 164]; let i = 0;
+        setInterval(() => { if(gameRunning && settings.music) { musicOsc.frequency.exponentialRampToValueAtTime(notes[i % notes.length], audioCtx.currentTime + 0.5); i++; } }, 1000);
+    }
+
+    function toggleSettings(show) {
+        document.getElementById('settings-screen').style.display = show ? 'flex' : 'none';
+        settings.music = document.getElementById('musicToggle').checked;
+        settings.sfx = document.getElementById('sfxToggle').checked;
+        if (musicGain) musicGain.gain.setTargetAtTime(settings.music ? 0.04 : 0, audioCtx.currentTime, 0.1);
+    }
+
+    function initBackground() {
+        starField = []; for(let i=0; i<80; i++) starField.push({ x: Math.random()*canvas.width, y: Math.random()*canvas.height, size: Math.random()*2.5, speed: Math.random()*0.8 + 0.2 });
+        nebulaPulse = 0; gridOffset = 0;
+    }
+
+    function drawCosmicBackground() {
+        ctx.fillStyle = '#050a1a'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+        nebulaPulse += 0.01; gridOffset += 1.5; if(gridOffset > 60) gridOffset = 0;
+        
+        const bG = ctx.createRadialGradient(canvas.width*0.2, canvas.height*0.2, 50, canvas.width*0.2, canvas.height*0.2, 300);
+        bG.addColorStop(0, `rgba(0, 150, 255, ${0.15 + Math.sin(nebulaPulse)*0.05})`); bG.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = bG; ctx.fillRect(0,0,canvas.width,canvas.height);
+
+        ctx.strokeStyle = 'rgba(0, 242, 255, 0.1)'; ctx.lineWidth = 1; ctx.beginPath();
+        for(let y=gridOffset; y<canvas.height; y+=60) { ctx.moveTo(0,y); ctx.lineTo(canvas.width,y); }
+        for(let x=0; x<canvas.width; x+=60) { ctx.moveTo(x,0); ctx.lineTo(x,canvas.height); }
+        ctx.stroke();
+
+        ctx.fillStyle = '#fff'; starField.forEach(s => { ctx.fillRect(s.x, s.y, s.size, s.size); s.y += s.speed; if(s.y > canvas.height) s.y = -5; });
+    }
+
+    const player = { x: 155, y: 600, w: 90, h: 18, color: '#00f2ff' };
+
+    function drawStar(x, y, radius) {
+        ctx.save(); ctx.fillStyle = '#ffeb3b'; ctx.shadowBlur = 15; ctx.shadowColor = '#ffeb3b'; ctx.beginPath();
+        for (let i = 0; i < 5; i++) {
+            ctx.lineTo(Math.cos((18 + i * 72) / 180 * Math.PI) * radius + x, -Math.sin((18 + i * 72) / 180 * Math.PI) * radius + y);
+            ctx.lineTo(Math.cos((54 + i * 72) / 180 * Math.PI) * radius / 2 + x, -Math.sin((54 + i * 72) / 180 * Math.PI) * radius / 2 + y);
+        }
+        ctx.closePath(); ctx.fill(); ctx.restore();
+    }
+
+    function startGame() {
+        if(audioCtx.state === 'suspended') audioCtx.resume();
+        score = 0; level = 1; objects = []; gameRunning = true;
+        document.getElementById('menu-screen').style.display = 'none';
+        document.getElementById('game-over').style.display = 'none';
+        document.getElementById('new-best').style.display = 'none';
+        document.getElementById('score').innerText = 0;
+        startMusic(); initBackground(); spawn(); animate();
+    }
+
+    function spawn() {
+        if(!gameRunning) return;
+        const isStar = Math.random() > 0.2;
+        objects.push({ x: Math.random()*(canvas.width-40)+20, y:-50, speed:3+(level*0.5), type: isStar?'star':'bomb' });
+        setTimeout(spawn, Math.max(300, 1000 - (level*50)));
+    }
+
+    function animate() {
+        if(!gameRunning) return;
+        drawCosmicBackground();
+        ctx.fillStyle = player.color; ctx.shadowBlur = 20; ctx.shadowColor = player.color;
+        ctx.beginPath(); ctx.roundRect(player.x, player.y, player.w, player.h, 10); ctx.fill();
+        ctx.shadowBlur = 0;
+
+        objects.forEach((obj, i) => {
+            obj.y += obj.speed;
+            if(obj.type === 'star') drawStar(obj.x, obj.y, 18);
+            else { ctx.fillStyle='#ff5252'; ctx.strokeStyle='#fff'; ctx.lineWidth=2; ctx.beginPath(); ctx.arc(obj.x, obj.y, 14, 0, Math.PI*2); ctx.fill(); ctx.stroke(); }
+
+            if(obj.y + 15 > player.y && obj.x + 15 > player.x && obj.x - 15 < player.x + player.w) {
+                if(obj.type === 'star') {
+                    score++; document.getElementById('score').innerText = score;
+                    playSFX(500 + (score*10), 'sine', 0.1);
+                    if(score % 10 === 0) { level++; document.getElementById('level').innerText = level; }
+                    objects.splice(i, 1);
+                } else { endGame(); }
+            }
+            if(obj.y > canvas.height) objects.splice(i, 1);
+        });
+        requestAnimationFrame(animate);
+    }
+
+    function endGame() {
+        gameRunning = false;
+        if (navigator.vibrate) navigator.vibrate(200);
+        playSFX(100, 'sawtooth', 0.4);
+        
+        if (score > highScore) {
+            highScore = score;
+            localStorage.setItem('starVoyagerHigh', highScore);
+            document.getElementById('new-best').style.display = 'block';
+            document.getElementById('menu-high-score').innerText = highScore;
+            document.getElementById('hud-high-score').innerText = highScore;
+        }
+
+        document.getElementById('game-over').style.display = 'flex';
+        document.getElementById('final-score').innerText = score;
+    }
+
+    window.addEventListener('mousemove', e => {
+        const rect = canvas.getBoundingClientRect();
+        player.x = (e.clientX - rect.left) * (canvas.width / rect.width) - player.w/2;
+    });
+    window.addEventListener('touchmove', e => {
+        const rect = canvas.getBoundingClientRect();
+        player.x = (e.touches[0].clientX - rect.left) * (canvas.width / rect.width) - player.w/2;
+        e.preventDefault();
+    }, {passive:false});
+</script>
+</body>
+</html>
